@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use UartX in your work, please cite it as below."
+type: software
+title: "UartX"
+abstract: >-
+  Cross-platform serial terminal for UART debugging and firmware log
+  analysis. Keyword colour rules, independent filter windows and
+  retrospective search over a live serial stream, so firmware can keep
+  logging everything while the host decides what to look at.
+authors:
+  - given-names: Shamanth S
+    family-names: Poojary
+    email: shamanth25402@gmail.com
+    website: "https://shamanthpoojary.vercel.app"
+version: 1.4.0
+date-released: "2026-11-17"
+license: MIT
+repository-code: "https://github.com/Shamanthpoojary/UartX"
+url: "https://shamanthpoojary.vercel.app/projects/uartx"
+keywords:
+  - uart
+  - serial terminal
+  - embedded
+  - firmware
+  - debugging
+  - log analysis
+  - qt
