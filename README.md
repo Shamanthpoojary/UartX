@@ -15,6 +15,10 @@
 UartX is a UART-based debugging and analysis tool built specifically for
 embedded and firmware developers.
 
+> **Made with Claude Code.** UartX was developed entirely using
+> [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant.
+> I'm saying this up front because I want to be open about how it was made.
+
 ### **[⬇ Download the latest release](https://github.com/Shamanthpoojary/UartX/releases/latest)** &nbsp;·&nbsp; [which file do I need?](#which-file-do-i-need)
 
 > **New in 1.4 — debug with Claude Code (Windows only).** Claude asks UartX for
