@@ -3,8 +3,11 @@
 
 #include <QDialog>
 #include <QString>
+#include <QVector>
 
+struct Macro;
 class MainWindow;
+class QListWidget;
 class QComboBox;
 class QLineEdit;
 class QCheckBox;
@@ -101,6 +104,31 @@ private:
     QComboBox *m_configs;
     QLineEdit *m_name;
     QLabel    *m_active;
+};
+
+/// Settings > Macros...  (saved commands sent with one click)
+///
+/// Edits the live macro list: every change goes straight to the main window,
+/// which updates the ribbon's Macros menu and remembers the list.
+class MacrosDialog : public SettingsDialogBase
+{
+    Q_OBJECT
+public:
+    explicit MacrosDialog(MainWindow *app);
+
+private:
+    void reload(int select);
+    void loadFields(int row);
+    void commit(const QVector<Macro> &macros, int select);
+
+    QListWidget *m_list;
+    QLineEdit   *m_name;
+    QLineEdit   *m_text;
+    QPushButton *m_add;
+    QPushButton *m_update;
+    QPushButton *m_delete;
+    QPushButton *m_up;
+    QPushButton *m_down;
 };
 
 /// Help > About UartX -- the user documentation.

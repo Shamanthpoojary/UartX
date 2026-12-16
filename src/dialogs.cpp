@@ -29,6 +29,7 @@
 #include <QIcon>
 #include <QTextBrowser>
 #include <QSignalBlocker>
+#include <QListWidget>
 
 namespace {
 
@@ -301,7 +302,7 @@ LogSavingDialog::LogSavingDialog(MainWindow *app)
     m_status->setWordWrap(true);
     grid->addWidget(m_status, 1, 1, 1, 2);
 
-    grid->addWidget(new QLabel(tr("Session folder:"), m_detail), 2, 0, Qt::AlignRight);
+    grid->addWidget(new QLabel(tr("File name:"), m_detail), 2, 0, Qt::AlignRight);
     m_template = new QLineEdit(s.logTemplate, m_detail);
     grid->addWidget(m_template, 2, 1);
 
@@ -310,34 +311,12 @@ LogSavingDialog::LogSavingDialog(MainWindow *app)
     grid->addWidget(hintLabel(tr("Placeholders: &Y year  &M month  &D day  &T time  &H port"), m_detail),
                     3, 1);
 
-    // --- retention --------------------------------------------------------
-    // Everything is kept on disk, so something has to decide when old
-    // sessions go. Only folders UartX created are ever removed.
-    auto *keepRow = new QHBoxLayout;
-    auto *age = new QComboBox(m_detail);
-    age->addItems(RetentionPolicy::ageChoices());
-    age->setCurrentText(RetentionPolicy::choiceForAge(s.retentionSecs));
-    auto *size = new QComboBox(m_detail);
-    size->addItems(RetentionPolicy::sizeChoices());
-    size->setCurrentText(RetentionPolicy::choiceForSize(s.retentionBytes));
-    keepRow->addWidget(age);
-    keepRow->addWidget(new QLabel(tr("and at most"), m_detail));
-    keepRow->addWidget(size);
-    keepRow->addStretch(1);
-    grid->addWidget(new QLabel(tr("Keep logs for:"), m_detail), 4, 0, Qt::AlignRight);
-    grid->addLayout(keepRow, 4, 1);
-    auto *keepHint = hintLabel(tr("Oldest sessions are removed first, at startup and every hour. "
-                                  "The session that is open, and anything that is not a UartX "
-                                  "session folder, is never removed."), m_detail);
-    keepHint->setWordWrap(true);
-    grid->addWidget(keepHint, 5, 1);
-
-    connect(age, &QComboBox::currentTextChanged, app, [app](const QString &v) {
-        app->settings().retentionSecs = RetentionPolicy::ageFromChoice(v);
-        app->scheduleConfigSave();
-    });
-    connect(size, &QComboBox::currentTextChanged, app, [app](const QString &v) {
-        app->settings().retentionBytes = RetentionPolicy::sizeFromChoice(v);
+    auto *append = new QCheckBox(tr("Add to the file if one with this name already exists"), m_detail);
+    append->setChecked(s.logAppend);
+    append->setToolTip(tr("Off: an existing file of the same name is replaced"));
+    grid->addWidget(append, 4, 1);
+    connect(append, &QCheckBox::toggled, app, [app](bool v) {
+        app->settings().logAppend = v;
         app->scheduleConfigSave();
     });
 
@@ -368,10 +347,10 @@ LogSavingDialog::LogSavingDialog(MainWindow *app)
     });
 
     root->addSpacing(8);
-    auto *note = hintLabel(tr("Each time the port is opened a new folder is started, holding "
-                              "raw.log (the exact bytes received, nothing added) and lines.log "
-                              "(one numbered, timestamped line per record, including what you "
-                              "sent). Colors are never written to either."), this);
+    auto *note = hintLabel(tr("One plain log file per connection, holding exactly the bytes "
+                              "received -- nothing added, no colors, no timestamps. Log files are "
+                              "never deleted by UartX. What Claude did is not saved here; use "
+                              "Save activity in the Claude tab if you want to keep it."), this);
     note->setWordWrap(true);
     root->addWidget(note);
 
@@ -638,6 +617,151 @@ void ConfigurationsDialog::refreshList()
 }
 
 // ---------------------------------------------------------------------------
+// Settings > Macros...
+// ---------------------------------------------------------------------------
+
+MacrosDialog::MacrosDialog(MainWindow *app)
+    : SettingsDialogBase(app, QStringLiteral("Macros"))
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(14, 14, 14, 12);
+    root->addWidget(hintLabel(tr("Each macro becomes a small button in the bar above the Send box; "
+                                 "one click sends its command."), this));
+
+    auto *body = new QHBoxLayout;
+    root->addLayout(body, 1);
+
+    m_list = new QListWidget(this);
+    m_list->setMinimumSize(240, 220);
+    body->addWidget(m_list, 1);
+
+    auto *side = new QVBoxLayout;
+    body->addLayout(side);
+    auto *form = new QFormLayout;
+    form->setLabelAlignment(Qt::AlignRight);
+    m_name = new QLineEdit(this);
+    m_name->setPlaceholderText(tr("e.g. Reset"));
+    m_name->setMaxLength(40);
+    m_text = new QLineEdit(this);
+    m_text->setPlaceholderText(tr("e.g. AT+RST"));
+    m_text->setMinimumWidth(240);
+    form->addRow(tr("Name:"), m_name);
+    form->addRow(tr("Command:"), m_text);
+    side->addLayout(form);
+
+    auto *editRow = new QHBoxLayout;
+    m_add = new QPushButton(tr("Add"), this);
+    m_add->setToolTip(tr("Add the name and command above as a new macro"));
+    m_update = new QPushButton(tr("Update"), this);
+    m_update->setToolTip(tr("Replace the selected macro with the name and command above"));
+    m_delete = new QPushButton(tr("Delete"), this);
+    editRow->addWidget(m_add);
+    editRow->addWidget(m_update);
+    editRow->addWidget(m_delete);
+    side->addLayout(editRow);
+
+    auto *moveRow = new QHBoxLayout;
+    m_up = new QPushButton(tr("Move up"), this);
+    m_down = new QPushButton(tr("Move down"), this);
+    moveRow->addWidget(m_up);
+    moveRow->addWidget(m_down);
+    side->addLayout(moveRow);
+    auto *eolHint = hintLabel(tr("The Line Ending from Settings › Terminal\nis added when a macro is sent."),
+                              this);
+    side->addWidget(eolHint);
+    side->addStretch(1);
+
+    auto *close = new QPushButton(tr("Close"), this);
+    close->setFixedWidth(90);
+    connect(close, &QPushButton::clicked, this, &QDialog::close);
+    root->addWidget(close, 0, Qt::AlignHCenter);
+
+    connect(m_list, &QListWidget::currentRowChanged, this, &MacrosDialog::loadFields);
+    connect(m_add, &QPushButton::clicked, this, [this] {
+        const Macro m{ m_name->text().trimmed(), m_text->text() };
+        if (!m.isValid()) {
+            QMessageBox::warning(this, tr("Macros"), tr("Give the macro a name and a command."));
+            return;
+        }
+        QVector<Macro> list = m_app->settings().macros;
+        list.append(m);
+        commit(list, list.size() - 1);
+    });
+    connect(m_update, &QPushButton::clicked, this, [this] {
+        const int row = m_list->currentRow();
+        const Macro m{ m_name->text().trimmed(), m_text->text() };
+        QVector<Macro> list = m_app->settings().macros;
+        if (row < 0 || row >= list.size())
+            return;
+        if (!m.isValid()) {
+            QMessageBox::warning(this, tr("Macros"), tr("Give the macro a name and a command."));
+            return;
+        }
+        list[row] = m;
+        commit(list, row);
+    });
+    connect(m_delete, &QPushButton::clicked, this, [this] {
+        const int row = m_list->currentRow();
+        QVector<Macro> list = m_app->settings().macros;
+        if (row < 0 || row >= list.size())
+            return;
+        list.removeAt(row);
+        commit(list, qMin(row, int(list.size()) - 1));
+    });
+    connect(m_up, &QPushButton::clicked, this, [this] {
+        const int row = m_list->currentRow();
+        QVector<Macro> list = m_app->settings().macros;
+        if (row <= 0 || row >= list.size())
+            return;
+        list.swapItemsAt(row, row - 1);
+        commit(list, row - 1);
+    });
+    connect(m_down, &QPushButton::clicked, this, [this] {
+        const int row = m_list->currentRow();
+        QVector<Macro> list = m_app->settings().macros;
+        if (row < 0 || row + 1 >= list.size())
+            return;
+        list.swapItemsAt(row, row + 1);
+        commit(list, row + 1);
+    });
+
+    reload(m_app->settings().macros.isEmpty() ? -1 : 0);
+}
+
+void MacrosDialog::commit(const QVector<Macro> &macros, int select)
+{
+    m_app->applyMacros(macros);
+    reload(select);
+}
+
+void MacrosDialog::reload(int select)
+{
+    const QVector<Macro> &list = m_app->settings().macros;
+    {
+        QSignalBlocker block(m_list);
+        m_list->clear();
+        for (const Macro &m : list)
+            m_list->addItem(QStringLiteral("%1    —  %2").arg(m.name, m.text));
+        m_list->setCurrentRow(select);
+    }
+    loadFields(m_list->currentRow());
+}
+
+void MacrosDialog::loadFields(int row)
+{
+    const QVector<Macro> &list = m_app->settings().macros;
+    const bool valid = row >= 0 && row < list.size();
+    if (valid) {
+        m_name->setText(list[row].name);
+        m_text->setText(list[row].text);
+    }
+    m_update->setEnabled(valid);
+    m_delete->setEnabled(valid);
+    m_up->setEnabled(valid && row > 0);
+    m_down->setEnabled(valid && row + 1 < list.size());
+}
+
+// ---------------------------------------------------------------------------
 // Help > About UartX
 // ---------------------------------------------------------------------------
 
@@ -738,6 +862,10 @@ AboutDialog::AboutDialog(QWidget *parent)
         "<b>CRLF</b>.</li>"
         "<li>Typing directly into the terminal still sends individual characters, for "
         "devices that expect keystrokes rather than whole lines.</li>"
+        "<li><b>Macros</b> send a saved command with one click. Create them with the "
+        "ribbon's <b>Macros...</b> button or <i>Settings &rsaquo; Macros</i>; each one "
+        "appears as a small button in the bar just above the Send box. The Line Ending "
+        "is appended as for the Send box.</li>"
         "</ul>"
 
         "<h3>4. Color rules — highlight important lines</h3>"
@@ -825,7 +953,7 @@ AboutDialog::AboutDialog(QWidget *parent)
 
         "<h3>8. Manage configurations</h3>"
         "<p>A configuration is a named snapshot of the serial settings, terminal "
-        "options, log-saving setup, color rules and filters.</p>"
+        "options, log-saving setup, color rules, filters and macros.</p>"
         "<ul>"
         "<li>Choose a configuration in the ribbon and press <b>Load</b> to apply it. "
         "The name box is filled in with the loaded name.</li>"
@@ -836,7 +964,9 @@ AboutDialog::AboutDialog(QWidget *parent)
         "<li><b>Delete</b> removes the selected configuration.</li>"
         "</ul>"
         "<p>Your current settings are also saved automatically and restored the next "
-        "time %1 starts, whether or not they belong to a named configuration.</p>"
+        "time %1 starts, whether or not they belong to a named configuration. If you "
+        "changed color rules, filters or macros, closing %1 asks whether to save them "
+        "to the loaded configuration or under a new name.</p>"
 
         "<h3>Keyboard shortcuts</h3>"
         "<table>"

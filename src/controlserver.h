@@ -62,8 +62,14 @@ public slots:
     /// Answers every pending wait with APP_EXITED, closes the socket and
     /// removes runtime.json.
     void stop();
+    /// The user released the agent from the window. From here on the API
+    /// answers as it does for a plain logger -- everything but hello, status
+    /// and takeover gets AGENT_OFF -- and every pending wait ends now with
+    /// that answer. A later takeover is shown to the user like the first one.
+    void releaseAgent();
 
 private:
+    QString modeName() const;   ///< "agent", "released" or "plain"
     struct Client;
     struct Wait;
 
@@ -95,6 +101,7 @@ private:
     QTimer                      *m_waitTimer = nullptr;
     QString                      m_token;
     bool                         m_agentMode = false;
+    bool                         m_released  = false;   ///< the user let the agent go
     std::atomic_bool             m_stopped { false };
     QString                      m_endpoint;
     QHash<QLocalSocket *, std::shared_ptr<Client>> m_clients;

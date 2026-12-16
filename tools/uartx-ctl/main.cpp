@@ -66,12 +66,15 @@ const char *USAGE_TEXT = R"(uartx-ctl - ask a running UartX for exactly the UART
   uartx-ctl close                           disconnect the port
   uartx-ctl launch                          open UartX under your control: starts it, or takes
                                             over the one the user already has open (they see it)
+                                            refuses if the user released you; --again only when
+                                            they asked you back
 
   Patterns are literal and case-insensitive; add --regex and/or --case.
   --why "plain words" says why you are asking; the user sees it before the pattern.
   --json prints the raw reply.  --agent ID (or env UARTX_AGENT) names the caller.
   Exit codes: 0 ok, 1 error, 2 usage, 3 UartX not running, 4 wait timed out,
-              5 UartX is open but not under your control (run launch).)";
+              5 UartX is open but not under your control: run launch, unless the
+                message says the user released you -- then stop and ask them.)";
 
 struct Args
 {
@@ -222,7 +225,7 @@ void printLines(const QJsonArray &lines)
         out(fmtLine(v.toObject()));
 }
 
-int launch(const QString &agent)
+int launch(const QString &agent, bool again)
 {
     if (!readRuntime().isEmpty()) {
         QString error;
@@ -231,6 +234,11 @@ int launch(const QString &agent)
             if (c.mode() == QLatin1String("agent")) {
                 out(QStringLiteral("UartX is already running under agent control"));
                 return OK;
+            }
+            if (c.mode() == QLatin1String("released") && !again) {
+                err(QStringLiteral("the user released you from this UartX; do not take it over again "
+                                   "unless they ask (then: launch --again)"));
+                return AGENT_OFF;
             }
             // The user opened it as a plain logger. Taking it over keeps
             // their port session running and tells them, in the window, that
@@ -290,7 +298,7 @@ int main(int argc, char **argv)
     if (agent.isEmpty())
         agent = QStringLiteral("claude");
     if (cmd == QLatin1String("launch"))
-        return launch(agent);
+        return launch(agent, a.flag("--again"));
 
     QString method;
     QJsonObject params;
@@ -392,7 +400,7 @@ int main(int argc, char **argv)
                 .arg(qint64(s.value("lastSeq").toDouble())));
         out(QStringLiteral("log: %1").arg(!log.value("enabled").toBool()  ? QStringLiteral("off")
                                           : log.value("stopped").toBool() ? QStringLiteral("STOPPED - ") + log.value("reason").toString()
-                                          : log.value("created").toBool() ? log.value("dir").toString()
+                                          : log.value("created").toBool() ? log.value("file").toString(log.value("dir").toString())
                                                                           : QStringLiteral("waiting for data")));
     } else if (method == QLatin1String("summary")) {
         out(QStringLiteral("%1 %2 | #%3-#%4 | RX %5, TX %6, SYS %7 | %8 lines in the last 10 s")

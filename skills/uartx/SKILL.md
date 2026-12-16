@@ -15,12 +15,16 @@ themselves.
 Run `uartx-ctl` (on PATH after installing UartX; otherwise
 `%LOCALAPPDATA%\Programs\UartX\uartx-ctl.exe` on Windows). Each call prints
 compact text; add `--json` for structure. Exit code 5 means UartX is open
-but not under your control: run `uartx-ctl launch`.
+but not under your control: run `uartx-ctl launch` — **unless the message
+says the user released you**. Then stop using UartX, tell the user, and do not
+take it over again unless they ask you to.
 
 ## Workflow
 
 1. **Take control.** `uartx-ctl launch` — starts UartX under your control,
    or takes over the copy the user already has open (they see that you did).
+   If the user released you earlier, `launch` refuses (exit 5); use
+   `launch --again` only when the user has asked you back.
 2. **Open the port.** `uartx-ctl open COM7 --baud 921600` (ask the user for
    port and baud if unknown; `uartx-ctl status` shows the last ones used).
    If another port is open and the user wants this one, add `--force`.
@@ -36,11 +40,11 @@ but not under your control: run `uartx-ctl launch`.
      until a NEW line matches, then prints only that moment. For long waits
      run it as a background command and continue when it returns.
 5. **Show the user what matters.** `uartx-ctl filter add "Name" "PATTERN"
-   [--regex]` opens a live view (an "AI" tab) in UartX with only those lines,
+   [--regex]` opens a live view (inside the Claude tab) with only those lines,
    filled from what already arrived. Name views in plain words ("Bluetooth
    errors", not "bt_err"). `filter list` / `filter rm ID`.
 6. **Explain.** `uartx-ctl note "..."` adds a finding to the Claude tab and
-   to the log. Write it for someone who has never read a UART log:
+   shows it once in the terminal. Write it for someone who has never read a UART log:
    - what the device did, in plain words, and whether that is healthy;
    - what is wrong, why it matters, and what to do about it;
    - the line numbers (#152) that show it, so it can be checked;
@@ -64,6 +68,8 @@ but not under your control: run `uartx-ctl launch`.
 - You cannot send commands to the device through UartX yet; ask the user to
   type them in UartX's Send box (e.g. a reset command) when needed.
 - Lines are numbered (`#5543`); refer to them by number in notes and replies.
-- The full log is also on disk (`uartx-ctl status` shows the folder):
-  `raw.log` is the exact bytes, `lines.log` is numbered text. Prefer the
-  commands above; read those files only for something the commands cannot do.
+- If log saving is on, the log is one plain file of the exact bytes
+  received (`uartx-ctl status` shows it). Prefer the commands above; read the
+  file only for something the commands cannot do.
+- The user can release you at any time (Release Claude). Your pending `wait`
+  then ends with exit 5; respect it.

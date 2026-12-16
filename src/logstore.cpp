@@ -129,16 +129,22 @@ void LogStore::open(const LogStoreOptions &options)
 
 QString LogStore::sessionDir() const
 {
+    if (isFlat())
+        return m_opt.baseDir;
     return QDir(m_opt.baseDir).filePath(m_opt.folderName);
 }
 
 QString LogStore::runDir() const
 {
+    if (isFlat())
+        return m_opt.baseDir;
     return m_runs.isEmpty() ? QString() : QDir(sessionDir()).filePath(m_runs.last().dir);
 }
 
 QString LogStore::rawPath() const
 {
+    if (isFlat())
+        return QDir(m_opt.baseDir).filePath(m_opt.flatFileName);
     return QDir(runDir()).filePath(QStringLiteral("raw.log"));
 }
 
@@ -181,6 +187,26 @@ bool LogStore::ensureCreated()
         return true;
     if (!m_armed || m_stopped)
         return false;
+
+    if (isFlat()) {
+        // One plain file, as v1.3 wrote it: the bytes, nothing else.
+        if (!QDir().mkpath(m_opt.baseDir)) {
+            stop(QStringLiteral("cannot create %1").arg(m_opt.baseDir));
+            return false;
+        }
+        m_raw = new QFile(rawPath());
+        const QIODevice::OpenMode mode = m_opt.flatAppend
+                                             ? QIODevice::WriteOnly | QIODevice::Append
+                                             : QIODevice::WriteOnly | QIODevice::Truncate;
+        if (!m_raw->open(mode)) {
+            stop(m_raw->errorString());
+            return false;
+        }
+        m_created = true;
+        m_createdMs = QDateTime::currentMSecsSinceEpoch();
+        m_early.clear();    // records are not written in this mode
+        return true;
+    }
 
     // Two sessions on the same port in the same second would otherwise share
     // a folder; the second one gets a suffix instead.
@@ -279,7 +305,9 @@ void LogStore::writeIndexEntry(const LineRecord &r)
 
 void LogStore::appendRecord(const LineRecord &record)
 {
-    if (!m_armed || m_stopped)
+    // A plain log is the device's bytes only; the numbered records live in
+    // memory for the session, which is all the agent API reads.
+    if (!m_armed || m_stopped || isFlat())
         return;
     if (!m_created) {
         if (m_early.size() < MAX_EARLY_RECORDS)
@@ -325,7 +353,7 @@ void LogStore::flush()
 
 void LogStore::startNewRun(const QString &name)
 {
-    if (!m_armed || m_stopped)
+    if (!m_armed || m_stopped || isFlat())
         return;
     if (!m_created) {
         // Nothing on disk yet: the pending run simply takes the new name.
@@ -350,7 +378,9 @@ void LogStore::close()
 {
     if (!m_armed)
         return;
-    if (m_created && !m_stopped) {
+    if (isFlat()) {
+        closeRunFiles();
+    } else if (m_created && !m_stopped) {
         m_runs.last().endedMs = QDateTime::currentMSecsSinceEpoch();
         closeRunFiles();
         writeSessionJson();
@@ -363,7 +393,7 @@ void LogStore::close()
 
 void LogStore::writeSessionJson()
 {
-    if (!m_created || m_stopped)
+    if (!m_created || m_stopped || isFlat())
         return;
 
     QJsonArray runs;

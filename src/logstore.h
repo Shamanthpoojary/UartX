@@ -35,6 +35,14 @@ struct LogStoreOptions
     QJsonObject settings;                       ///< recorded in session.json
     qint64      segmentBytes = 256LL * 1024 * 1024;
     int         indexEvery   = 1024;
+
+    /// Non-empty: plain-file mode. The log is this one file in baseDir,
+    /// holding the exact bytes received and nothing else -- the format v1.3
+    /// wrote. No session folder, lines.log, index or session.json is made.
+    QString     flatFileName;
+    /// Plain-file mode only: add to a file that already has this name rather
+    /// than replacing it.
+    bool        flatAppend = true;
 };
 
 /// Everything a session writes to disk.
@@ -46,6 +54,10 @@ struct LogStoreOptions
 ///       lines.log           seq <TAB> time <TAB> dir/origin[/flags] <TAB> escaped text
 ///       lines.2.log ...     further segments once lines.log reaches segmentBytes
 ///       lines.idx           sparse index into the segments
+///
+/// In plain-file mode (LogStoreOptions::flatFileName) it is instead one file,
+/// <baseDir>/<flatFileName>, with the exact bytes received: the way UartX
+/// logged before v1.4, and what the app uses.
 ///
 /// Nothing is created until the first byte arrives, so a session that
 /// receives nothing leaves nothing behind -- the same promise v1.3 made.
@@ -80,6 +92,7 @@ public:
     /// Closes the run and records its end in session.json.
     void close();
 
+    bool    isFlat()     const { return !m_opt.flatFileName.isEmpty(); }
     bool    isArmed()    const { return m_armed; }
     bool    hasCreated() const { return m_created; }
     bool    isStopped()  const { return m_stopped; }

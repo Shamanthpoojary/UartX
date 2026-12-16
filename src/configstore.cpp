@@ -54,6 +54,10 @@ QJsonObject AppSettings::toJson() const
     o["deviceColors"]   = deviceColors;
     o["displayMode"]    = displayMode;
     o["txHistory"]      = QJsonArray::fromStringList(txHistory);
+    QJsonArray macroArray;
+    for (const Macro &m : macros)
+        macroArray.append(QJsonObject{ { "name", m.name }, { "text", m.text } });
+    o["macros"]         = macroArray;
     return o;
 }
 
@@ -104,6 +108,15 @@ AppSettings AppSettings::fromJson(const QJsonObject &o)
     }
     while (s.txHistory.size() > App::MAX_TX_HISTORY)
         s.txHistory.removeFirst();
+
+    s.macros.clear();
+    const QJsonArray macroArray = o.value("macros").toArray();
+    for (const QJsonValue &v : macroArray) {
+        const QJsonObject mo = v.toObject();
+        Macro m{ mo.value("name").toString(), mo.value("text").toString() };
+        if (m.isValid())
+            s.macros.append(m);
+    }
 
     // Accept the older "CR+LF" spelling.
     s.eol = App::normaliseLineEnding(s.eol);

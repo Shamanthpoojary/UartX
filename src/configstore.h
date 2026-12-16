@@ -8,6 +8,18 @@
 #include <QString>
 #include <QStringList>
 #include <QJsonObject>
+#include <QVector>
+
+/// One saved command the user can send with a click instead of typing it.
+struct Macro
+{
+    QString name;     ///< what the button and menu show, e.g. "Reset"
+    QString text;     ///< what is sent; the configured Line Ending is appended
+
+    bool isValid() const { return !name.trimmed().isEmpty() && !text.isEmpty(); }
+    bool operator==(const Macro &o) const { return name == o.name && text == o.text; }
+    bool operator!=(const Macro &o) const { return !(*this == o); }
+};
 
 /// Everything the user can change, in one place.
 struct AppSettings
@@ -30,11 +42,10 @@ struct AppSettings
     // --- log saving (off until the user turns it on) ---
     bool    logEnabled  = false;
     QString logDir;                                 // empty = App::defaultLogDir()
-    QString logTemplate = App::DEFAULT_TEMPLATE;    // names each session's folder
-    // Kept only so a v1.3 build reading this file finds what it expects;
-    // every session now gets a folder of its own, so there is nothing to
-    // append to.
-    bool    logAppend   = true;
+    QString logTemplate = App::DEFAULT_TEMPLATE;    // names the log file
+    bool    logAppend   = true;                     // add to a file of the same name
+    // Only read by the v1.4 session-folder cleanup, which no longer runs now
+    // that logs are plain files again; kept so the settings round-trip.
     qint64  retentionSecs  = 12 * 3600;             // 0 = keep forever
     qint64  retentionBytes = 1024LL * 1024 * 1024;  // 0 = no size limit
 
@@ -56,6 +67,7 @@ struct AppSettings
 
     // --- transmit ---
     QStringList txHistory;
+    QVector<Macro> macros;     // saved commands, in the order the user arranged them
 
     QJsonObject toJson() const;
     static AppSettings fromJson(const QJsonObject &o);

@@ -52,6 +52,7 @@ struct LogState
     QString reason;            ///< why it stopped
     QString sessionDir;
     QString runDir;
+    QString filePath;          ///< the raw log file (the only file in plain mode)
 };
 
 /// Everything the pipeline needs to know to start.

@@ -49,13 +49,16 @@
 #include <QTabWidget>
 #include <QFileDialog>
 #include <QSaveFile>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QInputDialog>
+#include <QResizeEvent>
 
 namespace {
 
-/// Log cleanup runs shortly after startup -- not during it, so a large log
-/// folder never delays the window -- and then every hour.
-constexpr int RETENTION_FIRST_MS  = 5000;
-constexpr int RETENTION_PERIOD_MS = 60 * 60 * 1000;
+/// Below this window width (a half-screen snap on most laptops) the side
+/// panel steps aside and the log gets the whole width.
+constexpr int COMPACT_WIDTH = 1000;
 
 QLabel *fieldLabel(const QString &text, QWidget *parent)
 {
@@ -115,10 +118,10 @@ MainWindow::MainWindow(const QString &agentName, QWidget *parent)
     m_saveTimer->setSingleShot(true);
     connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::saveConfigNow);
 
+    // Logs are plain files again, which the user owns; nothing deletes them
+    // on a timer any more. The timer object stays so the rest of the
+    // lifecycle code is unchanged, but it is never started.
     m_retentionTimer = new QTimer(this);
-    connect(m_retentionTimer, &QTimer::timeout, this, &MainWindow::runRetention);
-    m_retentionTimer->start(RETENTION_PERIOD_MS);
-    QTimer::singleShot(RETENTION_FIRST_MS, this, &MainWindow::runRetention);
     m_ioPool.setMaxThreadCount(1);
 
     buildMenuBar();
@@ -137,6 +140,7 @@ MainWindow::MainWindow(const QString &agentName, QWidget *parent)
 
     updateStatusLine();
     updateRibbonSummary();
+    QTimer::singleShot(0, this, &MainWindow::fitRibbon);
     if (!agentName.isEmpty())
         enterAgentMode(agentName, false);
     startAgentApi();
@@ -172,6 +176,7 @@ void MainWindow::buildMenuBar()
     settings->addAction(tr("Serial port..."),   this, &MainWindow::dlgSerialPort);
     settings->addAction(tr("Log saving..."),    this, &MainWindow::dlgLogSaving);
     settings->addAction(tr("Terminal..."),      this, &MainWindow::dlgTerminalOptions);
+    settings->addAction(tr("Macros..."),        this, &MainWindow::dlgMacros);
     settings->addSeparator();
     settings->addAction(tr("Configurations..."), this, &MainWindow::dlgConfigurations);
 
@@ -185,6 +190,11 @@ void MainWindow::buildMenuBar()
                                              this, &MainWindow::openFilterWindow);
     filterAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+F")));
     filterAction->setShortcutContext(Qt::ApplicationShortcut);
+
+    tools->addSeparator();
+    tools->addAction(tr("Claude activity"), this, &MainWindow::showAgentPanel);
+    m_releaseAction = tools->addAction(tr("Release Claude"), this, &MainWindow::releaseAgent);
+    m_releaseAction->setEnabled(false);
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     m_ribbonAction = view->addAction(tr("Show ribbon"));
@@ -210,8 +220,18 @@ void MainWindow::buildUi()
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    m_ribbon = new RibbonBar(central);
-    root->addWidget(m_ribbon);
+    // The ribbon scrolls sideways instead of holding the window wide: its
+    // groups need ~1000 px, and a half-screen snap must still be allowed.
+    m_ribbonScroll = new QScrollArea(central);
+    m_ribbonScroll->setFrameShape(QFrame::NoFrame);
+    m_ribbonScroll->setWidgetResizable(true);
+    m_ribbonScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_ribbonScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_ribbonScroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_ribbonScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
+    m_ribbon = new RibbonBar(m_ribbonScroll);
+    m_ribbonScroll->setWidget(m_ribbon);
+    root->addWidget(m_ribbonScroll);
     buildRibbon();
 
     connect(m_ribbon, &RibbonBar::expandedChanged, this, [this](bool on) {
@@ -221,6 +241,8 @@ void MainWindow::buildUi()
             m_ribbonAction->setChecked(on);
         }
         scheduleConfigSave();
+        // The ribbon's height changes once its layout has settled.
+        QTimer::singleShot(0, this, &MainWindow::fitRibbon);
     });
 
     auto *terminalWrap = new QWidget(central);
@@ -251,6 +273,30 @@ void MainWindow::buildUi()
     connect(m_sendBtn, &QPushButton::clicked, this, &MainWindow::onSendClicked);
     txRow->addWidget(m_sendBtn);
 
+    // --- macro bar: one small button per macro, just above the Send box ----
+    // Hidden while there are no macros; scrolls sideways if there are many.
+    m_macroBar = new QScrollArea(terminalWrap);
+    m_macroBar->setFrameShape(QFrame::NoFrame);
+    m_macroBar->setWidgetResizable(true);
+    m_macroBar->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_macroBar->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_macroBar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_macroBar->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; }"
+        "QToolButton#macroButton { padding: 0px 8px; border: 1px solid #3a3a3a;"
+        " border-radius: 3px; background: #262626; color: #d0d0d0; font-size: 11px; }"
+        "QToolButton#macroButton:hover { background: #333333; border-color: #555555; }"
+        "QToolButton#macroButton:pressed { background: #3d3d3d; }"));
+    m_macroStrip = new QWidget(m_macroBar);
+    m_macroStrip->setObjectName(QStringLiteral("macroStrip"));
+    m_macroStrip->setAttribute(Qt::WA_StyledBackground, false);
+    auto *stripLayout = new QHBoxLayout(m_macroStrip);
+    stripLayout->setContentsMargins(0, 0, 0, 0);
+    stripLayout->setSpacing(4);
+    m_macroBar->setWidget(m_macroStrip);
+    termLayout->addWidget(m_macroBar);
+    rebuildMacroBar();
+
     termLayout->addLayout(txRow);
 
     // The terminal and any docked filter views share one horizontal splitter,
@@ -269,6 +315,17 @@ void MainWindow::buildUi()
     m_dockTabs->setMovable(true);
     m_dockTabs->setMinimumWidth(220);
     m_dockTabs->hide();
+    // Each tab closes itself the way its own Close button would: filter
+    // views are closed, the Claude tab is only hidden (Tools > Claude
+    // activity brings it back).
+    m_dockTabs->setTabsClosable(true);
+    connect(m_dockTabs, &QTabWidget::tabCloseRequested, this, [this](int i) {
+        QWidget *w = m_dockTabs->widget(i);
+        if (w == m_agentPanel)
+            hideAgentPanel();
+        else if (w)
+            w->close();
+    });
     m_splitter->addWidget(m_dockTabs);
     m_splitter->setStretchFactor(0, 3);
     m_splitter->setStretchFactor(1, 1);
@@ -279,6 +336,9 @@ void MainWindow::buildUi()
     m_statusLabel = new QLabel(m_currentStatus, this);
     m_statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // A long status line is clipped rather than holding the window wide.
+    m_statusLabel->setMinimumWidth(1);
+    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(m_statusLabel, 1);
 
     // Says whether an agent is connected and what it last did, so the user
@@ -341,8 +401,8 @@ void MainWindow::buildRibbon()
     g->addWidget(m_autoscrollBox, 0, 1, 1, 2);
 
 
-    // --- Highlighting & filtering -------------------------------------------
-    RibbonGroup *rules = m_ribbon->addGroup(tr("Highlighting and filtering"));
+    // --- Tools -------------------------------------------------------------
+    RibbonGroup *rules = m_ribbon->addGroup(tr("Tools"));
     g = rules->content();
 
     auto *rulesBtn = new QPushButton(tr("Color rules..."), rules);
@@ -356,6 +416,21 @@ void MainWindow::buildRibbon()
     filterBtn->setToolTip(App::nativeShortcuts(tr("Open a window showing only the lines you filter for (Ctrl+F)")));
     connect(filterBtn, &QPushButton::clicked, this, &MainWindow::openFilterWindow);
     g->addWidget(filterBtn, 1, 0);
+
+    // Opens the Macros window; the macros themselves are buttons in the
+    // thin bar above the Send box.
+    auto *macroBtn = new QPushButton(tr("Macros..."), rules);
+    sizeButton(macroBtn, 124);
+    macroBtn->setToolTip(tr("Create and edit macros: saved commands sent with one click "
+                            "from the bar above the Send box"));
+    connect(macroBtn, &QPushButton::clicked, this, &MainWindow::dlgMacros);
+    g->addWidget(macroBtn, 0, 1);
+
+    auto *agentBtn = new QPushButton(tr("Claude activity"), rules);
+    sizeButton(agentBtn, 124);
+    agentBtn->setToolTip(tr("Show what the AI agent (Claude Code) looked at and found in this session"));
+    connect(agentBtn, &QPushButton::clicked, this, &MainWindow::showAgentPanel);
+    g->addWidget(agentBtn, 1, 1);
 
     // --- Configuration ------------------------------------------------------
     RibbonGroup *cfg = m_ribbon->addGroup(tr("Configuration"));
@@ -578,31 +653,12 @@ void MainWindow::closeSession()
         s.status = QStringLiteral("closed");
     });
 
-    // What the agent looked at and found belongs with the log it looked at.
-    if (m_agentPanel && !m_agentPanel->isEmpty() && m_logState.created) {
-        const QString path = QDir(m_logState.sessionDir).filePath(QStringLiteral("claude-report.md"));
-        QString error;
-        if (writeAgentReport(path, &error))
-            appendSystemMessage(tr("Claude's report saved with the log: %1").arg(QFileInfo(path).fileName()));
-    }
-
+    // Claude's activity is never written on its own; the user saves it from
+    // the Claude tab if they want it.
     if (m_logState.created && !m_logState.stopped)
-        appendSystemMessage(tr("log saved: %1").arg(QFileInfo(m_logState.sessionDir).fileName()));
+        appendSystemMessage(tr("log saved: %1").arg(QFileInfo(m_logState.filePath).fileName()));
     else if (m_logState.enabled && !m_logState.created)
         appendSystemMessage(tr("no data received - no log was created"));
-}
-
-/// The session folder name: the user's template, without the ".log" it was
-/// written for when it named a single file, plus the session id so two
-/// sessions can never collide.
-static QString sessionFolderName(const QString &expanded, const QString &sessionId)
-{
-    QString name = expanded;
-    if (name.endsWith(QLatin1String(".log"), Qt::CaseInsensitive))
-        name.chop(4);
-    if (name.trimmed().isEmpty())
-        name = QStringLiteral("uartx");
-    return name + QLatin1Char('_') + sessionId;
 }
 
 PipelineConfig MainWindow::pipelineConfig(const QString &port, const QString &logDir) const
@@ -625,6 +681,9 @@ PipelineConfig MainWindow::pipelineConfig(const QString &port, const QString &lo
     pc.logEnabled  = s.logEnabled;
     pc.log.baseDir = logDir;
     pc.log.port    = port;
+    // One plain file, as before v1.4: the user's template names it.
+    pc.log.flatFileName = expandTemplate(s.logTemplate, port);
+    pc.log.flatAppend   = s.logAppend;
 
     // What the session was opened with goes into session.json, so a log read
     // months later still says which baud rate and framing produced it. The
@@ -689,9 +748,7 @@ void MainWindow::onConnectClicked()
     m_currentStatus = tr("Not connected");
 
     m_session = new Session(this);
-    PipelineConfig pc = pipelineConfig(cfg.port, logDir);
-    pc.log.folderName = sessionFolderName(expandTemplate(m_state.settings.logTemplate, cfg.port),
-                                          m_session->id());
+    const PipelineConfig pc = pipelineConfig(cfg.port, logDir);
 
     connect(m_session, &Session::batchReady,      this, &MainWindow::onBatch);
     connect(m_session, &Session::statusChanged,   this, &MainWindow::onSerialStatus);
@@ -1034,16 +1091,13 @@ void MainWindow::updateStatusLine()
     if (m_notificationActive)
         return;
 
-    const RetentionPolicy policy = retentionPolicy();
     if (!m_session) {
         m_statusLabel->setText(m_currentStatus);
-        m_statusLabel->setToolTip(m_state.settings.logEnabled
-                                      ? tr("Log saving is on (%1)").arg(policy.summary())
-                                      : QString());
+        m_statusLabel->setToolTip(m_state.settings.logEnabled ? tr("Log saving is on") : QString());
         return;
     }
 
-    // The log folder is named, not pathed: the status bar must not put an
+    // The log file is named, not pathed: the status bar must not put an
     // account-specific location on screen. The full path is in the tooltip.
     QString log;
     if (!m_logState.enabled)
@@ -1053,9 +1107,7 @@ void MainWindow::updateStatusLine()
     else if (!m_logState.created)
         log = tr("waiting for data");
     else
-        log = QFileInfo(m_logState.sessionDir).fileName();
-    if (m_logState.enabled && !m_logState.stopped)
-        log += QStringLiteral(" (%1)").arg(policy.summary());
+        log = QFileInfo(m_logState.filePath).fileName();
 
     m_statusLabel->setText(tr("%1  |  %2 @ %3  |  RX %4 bytes  |  %5 lines  |  log: %6")
                                .arg(m_currentStatus,
@@ -1068,7 +1120,7 @@ void MainWindow::updateStatusLine()
     if (m_logState.stopped)
         tip = tr("Log writing stopped: %1").arg(m_logState.reason);
     else if (m_logState.created)
-        tip = App::displayPath(m_logState.sessionDir);
+        tip = App::displayPath(m_logState.filePath);
     m_statusLabel->setToolTip(tip);
 }
 
@@ -1111,6 +1163,8 @@ void MainWindow::openColorRulesDialog()
 
 void MainWindow::applyColorRules(const ColorRuleSet &rules)
 {
+    if (rules.toJson() != m_state.colorRules.toJson())
+        m_configDirty = true;
     m_state.colorRules = rules;
     if (m_session)
         m_session->setRules(m_state.colorRules);
@@ -1123,10 +1177,82 @@ void MainWindow::applyColorRules(const ColorRuleSet &rules)
 
 void MainWindow::applyTextFilters(const TextFilterSet &filters)
 {
+    if (filters.toJson() != m_state.textFilters.toJson())
+        m_configDirty = true;
     m_state.textFilters = filters;
     for (FilterWindow *win : std::as_const(m_filterWindows))
         win->refreshSources(m_state.colorRules, m_state.textFilters);
     scheduleConfigSave();
+}
+
+// -------------------------------------------------------------------- macros
+
+void MainWindow::applyMacros(const QVector<Macro> &macros)
+{
+    if (macros == m_state.settings.macros)
+        return;
+    m_state.settings.macros = macros;
+    m_configDirty = true;
+    rebuildMacroBar();
+    scheduleConfigSave();
+}
+
+void MainWindow::rebuildMacroBar()
+{
+    if (!m_macroBar || !m_macroStrip)
+        return;
+    auto *layout = static_cast<QHBoxLayout *>(m_macroStrip->layout());
+    while (QLayoutItem *item = layout->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+
+    const QVector<Macro> &macros = m_state.settings.macros;
+    m_macroBar->setVisible(!macros.isEmpty());
+    if (macros.isEmpty())
+        return;
+
+    constexpr int BUTTON_H = 20;
+    for (const Macro &m : macros) {
+        auto *b = new QToolButton(m_macroStrip);
+        b->setObjectName(QStringLiteral("macroButton"));
+        // '&' would otherwise become a mnemonic and vanish from the label.
+        QString label = m.name;
+        label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        b->setText(label);
+        b->setToolTip(tr("Send: %1").arg(m.text));
+        b->setFixedHeight(BUTTON_H);
+        b->setFocusPolicy(Qt::NoFocus);     // typing stays in the Send box
+        connect(b, &QToolButton::clicked, this, [this, m] { sendMacro(m); });
+        layout->addWidget(b);
+    }
+    layout->addStretch(1);
+    fitMacroBar();
+}
+
+void MainWindow::fitMacroBar()
+{
+    if (!m_macroBar || m_macroBar->isHidden())
+        return;
+    // Thin: one row of buttons, plus the scroll bar only when they overflow.
+    const bool overflow = m_macroBar->width() > 0
+                          && m_macroStrip->minimumSizeHint().width() > m_macroBar->width();
+    const int h = 22 + (overflow ? m_macroBar->horizontalScrollBar()->sizeHint().height() : 0);
+    if (m_macroBar->height() != h)
+        m_macroBar->setFixedHeight(h);
+}
+
+void MainWindow::sendMacro(const Macro &macro)
+{
+    if (!m_session || !m_session->isOpen()) {
+        showTemporaryNotice(tr("Connect first - macro “%1” was not sent").arg(macro.name));
+        return;
+    }
+    // Encoded and terminated exactly as the Send box does it, and echoed by
+    // the pipeline the same way; the Send box and its history are left alone.
+    TextDecoder codec;
+    codec.setEncoding(m_state.settings.encoding);
+    m_session->send(codec.encode(macro.text) + lineEndingBytes(m_state.settings.eol));
 }
 
 FilterWindow *MainWindow::createFilterWindow(const QString &title)
@@ -1150,6 +1276,9 @@ void MainWindow::openFilterWindow()
 
     // Docked as a tab beside the terminal. Tabs share one quarter-width
     // panel, so a new view never takes width away from the terminal.
+    // Asked for, so shown even in a narrow window.
+    if (width() < COMPACT_WIDTH)
+        m_dockForced = true;
     setFilterWindowDocked(win, true);
 }
 
@@ -1159,6 +1288,11 @@ void MainWindow::showDockPanel()
     // "visible", and the panel would be shown -- and sized -- twice.
     if (!m_dockTabs->isHidden())
         return;
+    // Narrow window: stay out of the way unless the user asked for it.
+    if (width() < COMPACT_WIDTH && !m_dockForced) {
+        m_dockAutoHidden = true;
+        return;
+    }
     m_dockTabs->show();
     // A quarter of the width: enough to read a filtered line, while the full
     // stream keeps the space. Applied once the splitter has its real width --
@@ -1184,8 +1318,11 @@ void MainWindow::applyDockSize()
 
 void MainWindow::hideDockPanelIfEmpty()
 {
-    if (m_dockTabs->count() == 0)
+    if (m_dockTabs->count() == 0) {
         m_dockTabs->hide();
+        m_dockForced = false;
+        m_dockAutoHidden = false;
+    }
 }
 
 void MainWindow::setFilterWindowDocked(FilterWindow *win, bool docked)
@@ -1225,8 +1362,13 @@ void MainWindow::unregisterFilterWindow(FilterWindow *win)
     // Every way a view can close -- its Close button, the window's own close
     // box, the agent removing it -- ends here, so the agent's table of views
     // can never hold one that is gone.
-    if (win->isAgentOwned() && m_agentViews.remove(win->agentId()) && m_agentPanel)
-        m_agentPanel->addActivity(tr("'s view \u201c%1\u201d was closed by you").arg(win->agentName()), {});
+    if (win->isAgentOwned() && m_agentPanel) {
+        m_agentPanel->removeView(win);
+        if (m_agentViews.remove(win->agentId()))
+            m_agentPanel->addEvent(tr("You closed %1's view \u201c%2\u201d")
+                                       .arg(m_agentName.isEmpty() ? tr("Claude") : m_agentName,
+                                            win->agentName()));
+    }
 }
 
 // --------------------------------------------------------- named configurations
@@ -1257,6 +1399,7 @@ void MainWindow::saveConfigNamed(const QString &name)
     }
 
     setActiveConfig(name);
+    m_configDirty = false;
     saveConfigNow();
     showTemporaryNotice(updating ? tr("Configuration '%1' updated").arg(name)
                                  : tr("Configuration '%1' saved").arg(name));
@@ -1279,8 +1422,10 @@ void MainWindow::loadConfigNamed(const QString &name)
     m_ribbon->setExpanded(m_state.settings.ribbonExpanded);
     for (FilterWindow *win : std::as_const(m_filterWindows))
         win->refreshSources(m_state.colorRules, m_state.textFilters);
+    rebuildMacroBar();
 
     setActiveConfig(name);
+    m_configDirty = false;
     saveConfigNow();
     showTemporaryNotice(tr("Configuration '%1' loaded").arg(name));
 }
@@ -1410,23 +1555,98 @@ void MainWindow::enterAgentMode(const QString &agent, bool tookOver)
     m_agentName = agent;
     const QString who = agentDisplayName(agent);
 
-    // Said where it cannot be missed: the title bar, the status bar, and a
-    // tab of its own. Nothing the agent does from here on is out of sight.
+    // Said where it cannot be missed: the title bar, the status bar, and the
+    // Claude tab. Nothing the agent does from here on is out of sight.
     setWindowTitle(tr("%1 - under %2's control").arg(App::NAME, who));
-    m_agentPanel = new AgentPanel(m_dockTabs);
-    m_agentPanel->setAgentName(who, tookOver);
-    m_agentPanel->setLineFetcher([this](const QVector<quint64> &seqs) { return agentLines(seqs); });
-    connect(m_agentPanel, &AgentPanel::saveReportRequested, this, &MainWindow::saveAgentReport);
-    m_dockTabs->insertTab(0, m_agentPanel, tr("%1 — findings").arg(who));
-    m_dockTabs->setCurrentWidget(m_agentPanel);
-    showDockPanel();
+    ensureAgentPanel();
+    m_agentPanel->setAgentName(who);
+    m_agentPanel->setInControl(true);
+    m_agentPanel->addEvent(tookOver ? tr("%1 took over this UartX").arg(who)
+                                    : tr("%1 started this UartX").arg(who));
+    showAgentPanel();
+    m_releaseAction->setText(tr("Release %1").arg(who));
+    m_releaseAction->setEnabled(true);
 
     m_agentLabel->setText(tr("● %1 in control").arg(who));
+    m_agentLabel->setToolTip(tr("Tools > Release %1 disconnects it").arg(who));
     m_agentLabel->show();
     if (tookOver)
-        appendSystemMessage(tr("%1 took over this UartX; see the %1 tab for everything it reads")
+        appendSystemMessage(tr("%1 took over this UartX; the Claude activity tab lists everything it reads")
                                 .arg(who),
                             QColor(App::TERM_AGENT));
+}
+
+void MainWindow::ensureAgentPanel()
+{
+    if (m_agentPanel)
+        return;
+    m_agentPanel = new AgentPanel(m_dockTabs);
+    m_agentPanel->hide();
+    m_agentPanel->setLineFetcher([this](const QVector<quint64> &seqs) { return agentLines(seqs); });
+    connect(m_agentPanel, &AgentPanel::saveReportRequested, this, &MainWindow::saveAgentReport);
+    connect(m_agentPanel, &AgentPanel::releaseRequested, this, &MainWindow::releaseAgent);
+}
+
+void MainWindow::showAgentPanel()
+{
+    ensureAgentPanel();
+    if (m_dockTabs->indexOf(m_agentPanel) < 0)
+        m_dockTabs->insertTab(0, m_agentPanel, tr("Claude activity"));
+    m_dockTabs->setCurrentWidget(m_agentPanel);
+    // Asked for, so shown even in a narrow window.
+    if (width() < COMPACT_WIDTH)
+        m_dockForced = true;
+    showDockPanel();
+}
+
+void MainWindow::hideAgentPanel()
+{
+    // Only the tab goes; everything in it is kept for when it comes back.
+    const int i = m_agentPanel ? m_dockTabs->indexOf(m_agentPanel) : -1;
+    if (i < 0)
+        return;
+    m_dockTabs->removeTab(i);
+    m_agentPanel->hide();
+    hideDockPanelIfEmpty();
+    showTemporaryNotice(tr("Claude activity hidden - Tools > Claude activity brings it back"));
+}
+
+void MainWindow::releaseAgent()
+{
+    if (m_agentName.isEmpty())
+        return;
+    const QString who = agentDisplayName(m_agentName);
+    m_agentName.clear();
+
+    // From here the API answers this agent as it would a stranger: AGENT_OFF,
+    // with a message saying the user let it go. Its pending waits end now.
+    if (m_control)
+        QMetaObject::invokeMethod(m_control, "releaseAgent", Qt::QueuedConnection);
+
+    setWindowTitle(QStringLiteral("%1 - %2").arg(App::NAME, App::TAGLINE));
+    m_agentLabel->hide();
+    m_agentLabel->clear();
+    m_releaseAction->setText(tr("Release Claude"));
+    m_releaseAction->setEnabled(false);
+    if (m_agentPanel) {
+        m_agentPanel->setInControl(false);
+        m_agentPanel->addEvent(tr("You released %1. It can no longer read or change anything here; "
+                                  "its views stay until you close them.").arg(who));
+    }
+    appendSystemMessage(tr("%1 released - UartX is yours again").arg(who), QColor(App::TERM_AGENT));
+}
+
+void MainWindow::updateAgentLabel(const QString &agent, const QString &sentence)
+{
+    // A call accepted just before the user released the agent can still
+    // finish; it must not bring the "in control" label back.
+    if (m_agentName.isEmpty())
+        return;
+    const QString who = agentDisplayName(agent);
+    m_agentLabel->setText(QStringLiteral("● %1 in control · %2")
+                              .arg(who, QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))));
+    m_agentLabel->setToolTip(tr("Last action: %1 %2\nTools > Release %1 disconnects it").arg(who, sentence));
+    m_agentLabel->show();
 }
 
 QStringList MainWindow::agentLines(const QVector<quint64> &seqs) const
@@ -1487,32 +1707,35 @@ bool MainWindow::writeAgentReport(const QString &path, QString *error) const
 
 void MainWindow::saveAgentReport()
 {
-    const QString dir = m_logState.created ? m_logState.sessionDir
+    if (!m_agentPanel || m_agentPanel->isEmpty()) {
+        showTemporaryNotice(tr("Claude has not done anything in this session yet - nothing to save"));
+        return;
+    }
+    // Only ever written when the user asks, to a file the user picks.
+    const QString dir = m_logState.created ? QFileInfo(m_logState.filePath).absolutePath()
                                            : App::effectiveLogDir(m_state.settings.logDir);
+    const QString suggested = QStringLiteral("claude-activity_%1.md")
+                                  .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HHmmss")));
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("Save Claude's report"), QDir(dir).filePath(QStringLiteral("claude-report.md")),
+        this, tr("Save Claude activity"), QDir(dir).filePath(suggested),
         tr("Markdown (*.md);;Text (*.txt)"));
     if (path.isEmpty())
         return;
     QString error;
     if (writeAgentReport(path, &error))
-        showTemporaryNotice(tr("Report saved: %1").arg(QFileInfo(path).fileName()));
+        showTemporaryNotice(tr("Claude activity saved: %1").arg(QFileInfo(path).fileName()));
     else
-        QMessageBox::warning(this, tr("Save report"), tr("Could not save the report: %1").arg(error));
+        QMessageBox::warning(this, tr("Save Claude activity"), tr("Could not save: %1").arg(error));
 }
 
 void MainWindow::agentActivity(const QString &agent, const QString &sentence,
                                const QVector<quint64> &seqs)
 {
-    // Listed in the agent's own tab, not the terminal: the terminal stays the
+    // Listed in the Claude tab, not the terminal: the terminal stays the
     // device's, and the tab keeps the whole history in one place.
-    if (m_agentPanel)
-        m_agentPanel->addActivity(sentence, seqs);
-    const QString who = agentDisplayName(agent);
-    m_agentLabel->setText(QStringLiteral("● %1 in control · %2")
-                              .arg(who, QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))));
-    m_agentLabel->setToolTip(tr("Last action: %1 %2").arg(who, sentence));
-    m_agentLabel->show();
+    ensureAgentPanel();
+    m_agentPanel->addActivity(sentence, seqs);
+    updateAgentLabel(agent, sentence);
 }
 
 QVector<DisplayLine> MainWindow::recentDisplayLines(int maxRecords) const
@@ -1616,9 +1839,6 @@ QJsonObject MainWindow::agentFilterAdd(const QString &agent, const QJsonObject &
     FilterWindow *win = createFilterWindow(name);
     win->makeAgentView(agent, id, name, query);
     m_agentViews.insert(id, win);
-    // The newest view goes beside the terminal, where the user is looking;
-    // whatever was docked there floats out rather than disappearing.
-    setFilterWindowDocked(win, true);
     win->backfill(recentDisplayLines(App::MAX_SCROLLBACK_LINES));
 
     // The agent's reason, in plain words, leads; the pattern comes last for
@@ -1630,12 +1850,23 @@ QJsonObject MainWindow::agentFilterAdd(const QString &agent, const QJsonObject &
                            .arg(query.describe());
     if (!why.isEmpty())
         sentence = QStringLiteral("%1 — %2").arg(why, sentence);
-    agentActivity(agent, sentence);
+    // Inside the Claude tab, never a tab of its own: the AI side of the
+    // window is always one tab.
+    ensureAgentPanel();
+    m_agentPanel->addView(win, name, sentence);
+    updateAgentLabel(agent, sentence);
     return agentViewJson(win);
 }
 
 QJsonObject MainWindow::agentAction(const QString &agent, const QString &method, const QJsonObject &p)
 {
+    // The control thread stops accepting calls once the user releases the
+    // agent; one already on its way is refused here.
+    if (m_agentName.isEmpty() && method != QLatin1String("takeover"))
+        return agentError(QStringLiteral("AGENT_OFF"),
+                          tr("the user released you from this UartX; do not take it over again "
+                             "unless they ask you to"));
+
     if (method == QLatin1String("open"))
         return agentOpen(agent, p);
 
@@ -1679,14 +1910,17 @@ QJsonObject MainWindow::agentAction(const QString &agent, const QString &method,
         if (text.isEmpty())
             return agentError(QStringLiteral("INVALID_PATTERN"), tr("a note needs text"));
         // The explanation is what a person who relies on the agent reads
-        // first: it goes into the findings tab, the tab comes to the front,
-        // and the text is recorded in the session -- so it shows in the
-        // terminal once, at the point in the stream where it was written,
-        // and lands in lines.log beside the data it explains.
-        if (m_agentPanel) {
-            m_agentPanel->addFinding(text);
+        // first: it goes into the Claude tab, which comes to the front if it
+        // is open, and is recorded in the session so it shows in the terminal
+        // once, at the point in the stream where it was written. It is not
+        // written to the log file, which holds only the device's bytes.
+        ensureAgentPanel();
+        m_agentPanel->addFinding(text);
+        if (m_dockTabs->indexOf(m_agentPanel) >= 0)
             m_dockTabs->setCurrentWidget(m_agentPanel);
-        }
+        else
+            showTemporaryNotice(tr("%1 added a finding - Claude activity shows it")
+                                    .arg(agentDisplayName(agent)));
         if (m_session)
             m_session->recordSystem(QStringLiteral("note from %1: %2").arg(agent, text));
         return QJsonObject{ { "shown", true } };
@@ -1708,12 +1942,120 @@ void MainWindow::dlgSerialPort()      { (new SerialPortDialog(this))->show(); }
 void MainWindow::dlgLogSaving()       { (new LogSavingDialog(this))->show(); }
 void MainWindow::dlgTerminalOptions() { (new TerminalOptionsDialog(this))->show(); }
 void MainWindow::dlgConfigurations()  { (new ConfigurationsDialog(this))->show(); }
+void MainWindow::dlgMacros()          { (new MacrosDialog(this))->show(); }
 void MainWindow::dlgAbout()           { (new AboutDialog(this))->show(); }
+
+// ------------------------------------------------------------- window layout
+
+void MainWindow::resizeEvent(QResizeEvent *e)
+{
+    QMainWindow::resizeEvent(e);
+    fitRibbon();
+    fitMacroBar();          // does the macro bar need its scroll bar now?
+    applyCompactLayout();
+}
+
+void MainWindow::fitRibbon()
+{
+    if (!m_ribbonScroll || !m_ribbon)
+        return;
+    // Tall enough for the ribbon, plus the scroll bar only when the window is
+    // too narrow to show every group.
+    const bool needBar = m_ribbonScroll->width() < m_ribbon->minimumSizeHint().width();
+    const int bar = needBar ? m_ribbonScroll->horizontalScrollBar()->sizeHint().height() : 0;
+    const int h = m_ribbon->sizeHint().height() + bar;
+    if (m_ribbonScroll->height() != h)
+        m_ribbonScroll->setFixedHeight(h);
+}
+
+void MainWindow::applyCompactLayout()
+{
+    if (!m_dockTabs)
+        return;
+    if (width() < COMPACT_WIDTH) {
+        // Split screen: the full log gets the whole width. The side panel
+        // comes back by itself once there is room, or on request.
+        if (!m_dockForced && !m_dockTabs->isHidden()) {
+            m_dockTabs->hide();
+            m_dockAutoHidden = true;
+        }
+        return;
+    }
+    m_dockForced = false;
+    if (m_dockAutoHidden) {
+        m_dockAutoHidden = false;
+        if (m_dockTabs->count() > 0)
+            showDockPanel();
+    }
+}
 
 // --------------------------------------------------------------------- close
 
+bool MainWindow::confirmSaveOnClose()
+{
+    // Only rules, filters and macros count: opening a port at some baud rate
+    // is not something to be asked about.
+    if (!m_configDirty)
+        return true;
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(tr("Save configuration?"));
+    box.setText(tr("You changed color rules, filters or macros.\n"
+                   "Save them in a named configuration so you can load them again later?"));
+    box.setInformativeText(tr("They are kept for the next start either way."));
+    QPushButton *toActive = nullptr;
+    if (!m_activeConfig.isEmpty())
+        toActive = box.addButton(tr("Save to “%1”").arg(m_activeConfig), QMessageBox::AcceptRole);
+    QPushButton *asNew = box.addButton(tr("Save as new..."), QMessageBox::AcceptRole);
+    QPushButton *skip  = box.addButton(tr("Don't save"), QMessageBox::DestructiveRole);
+    QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(toActive ? toActive : asNew);
+    box.setEscapeButton(cancel);
+    box.exec();
+
+    QAbstractButton *clicked = box.clickedButton();
+    if (clicked == skip)
+        return true;
+    if (!clicked || clicked == cancel)
+        return false;
+
+    QString name = m_activeConfig;
+    if (clicked == asNew) {
+        for (;;) {
+            bool ok = false;
+            name = QInputDialog::getText(this, tr("Save as new configuration"),
+                                         tr("Configuration name:"), QLineEdit::Normal,
+                                         QString(), &ok).trimmed();
+            if (!ok)
+                return false;            // back to the window, nothing closed
+            if (name.isEmpty())
+                continue;
+            if (ConfigStore::configExists(name)
+                && QMessageBox::question(this, tr("Overwrite configuration"),
+                                         tr("A configuration named '%1' already exists. Replace it?")
+                                             .arg(name)) != QMessageBox::Yes)
+                continue;
+            break;
+        }
+    }
+    if (!ConfigStore::saveNamedConfig(name, m_state)) {
+        QMessageBox::critical(this, tr("Configurations"),
+                              tr("Could not save configuration '%1'.").arg(name));
+        return false;
+    }
+    setActiveConfig(name);
+    m_configDirty = false;
+    return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    // Asked before anything is torn down, so Cancel leaves the session intact.
+    if (!confirmSaveOnClose()) {
+        e->ignore();
+        return;
+    }
     stopAgentApi();
     closeSession();
     m_noticeTimer->stop();

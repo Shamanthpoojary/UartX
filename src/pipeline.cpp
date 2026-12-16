@@ -352,11 +352,12 @@ void Pipeline::publishLogState()
     state.reason     = m_log.stopReason();
     state.sessionDir = m_log.sessionDir();
     state.runDir     = m_log.runDir();
+    state.filePath   = state.enabled ? m_log.rawPath() : QString();
 
     // Polled every interval; only a change is worth a signal.
     if (m_logStatePublished && state.enabled == m_lastLogState.enabled
         && state.created == m_lastLogState.created && state.stopped == m_lastLogState.stopped
-        && state.runDir == m_lastLogState.runDir)
+        && state.runDir == m_lastLogState.runDir && state.filePath == m_lastLogState.filePath)
         return;
     m_lastLogState = state;
     m_logStatePublished = true;

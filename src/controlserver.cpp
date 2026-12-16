@@ -220,6 +220,33 @@ void ControlServer::stop()
     m_stopped.store(true);
 }
 
+namespace {
+const char *const RELEASED_MESSAGE =
+    "the user released you from this UartX (Release Claude). Stop using UartX and tell the "
+    "user; do not take it over again unless they ask you to";
+} // namespace
+
+QString ControlServer::modeName() const
+{
+    return m_agentMode ? QStringLiteral("agent")
+         : m_released  ? QStringLiteral("released")
+                       : QStringLiteral("plain");
+}
+
+void ControlServer::releaseAgent()
+{
+    if (!m_agentMode)
+        return;
+    m_agentMode = false;
+    m_released = true;
+    // A wait would otherwise sit until its timeout, still reading the log the
+    // user has just taken back.
+    for (const auto &w : std::as_const(m_waits))
+        if (w->socket)
+            fail(w->socket, w->id, QStringLiteral("AGENT_OFF"), QString::fromLatin1(RELEASED_MESSAGE));
+    m_waits.clear();
+}
+
 void ControlServer::onNewConnection()
 {
     while (QLocalSocket *s = m_server->nextPendingConnection()) {
@@ -306,7 +333,7 @@ void ControlServer::handle(QLocalSocket *socket, const QJsonObject &req)
             c.agent = agent.left(32);
         reply(socket, id, QJsonObject{ { "protocol", PROTOCOL }, { "app", App::NAME },
                                        { "version", App::VERSION }, { "agent", c.agent },
-                                       { "mode", m_agentMode ? "agent" : "plain" } });
+                                       { "mode", modeName() } });
         return;
     }
     if (!c.authed) {
@@ -318,21 +345,25 @@ void ControlServer::handle(QLocalSocket *socket, const QJsonObject &req)
         // The user opened this UartX; the agent is taking it over. The window
         // says so, loudly, before a single line is read.
         const QJsonObject r = callHost(c.agent, method, p);
-        if (!r.contains(QStringLiteral("error")))
+        if (!r.contains(QStringLiteral("error"))) {
             m_agentMode = true;
+            m_released = false;
+        }
         reply(socket, id, r);
         return;
     }
     if (method == QLatin1String("status")) {
         QJsonObject s = doStatus();
-        s["mode"] = m_agentMode ? QStringLiteral("agent") : QStringLiteral("plain");
+        s["mode"] = modeName();
         reply(socket, id, s);
         return;
     }
     if (!m_agentMode) {
         fail(socket, id, QStringLiteral("AGENT_OFF"),
-             QStringLiteral("this UartX was opened by the user and is not under agent control; "
-                            "run `uartx-ctl launch` to take it over (the user will see that you did)"));
+             m_released
+                 ? QString::fromLatin1(RELEASED_MESSAGE)
+                 : QStringLiteral("this UartX was opened by the user and is not under agent control; "
+                                  "run `uartx-ctl launch` to take it over (the user will see that you did)"));
         return;
     }
 
@@ -429,7 +460,8 @@ QJsonObject ControlServer::doStatus()
     session["rxBytes"] = double(s.rxBytes);
     session["log"] = QJsonObject{ { "enabled", s.log.enabled }, { "created", s.log.created },
                                   { "stopped", s.log.stopped }, { "reason", s.log.reason },
-                                  { "dir", QDir::toNativeSeparators(s.log.runDir) } };
+                                  { "dir", QDir::toNativeSeparators(s.log.runDir) },
+                                  { "file", QDir::toNativeSeparators(s.log.filePath) } };
     if (s.ring) {
         session["firstSeq"] = double(s.ring->firstSeq());
         session["lastSeq"]  = double(s.ring->lastSeq());

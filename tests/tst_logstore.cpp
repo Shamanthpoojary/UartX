@@ -122,6 +122,50 @@ private slots:
         QVERIFY(r.value("endedMs").toDouble() > 0);
     }
 
+    void flatFileIsRawBytesOnly()
+    {
+        QTemporaryDir tmp;
+        LogStoreOptions o;
+        o.baseDir = tmp.path();
+        o.port = QStringLiteral("COM5");
+        o.flatFileName = QStringLiteral("uartx_COM5.log");
+        o.flatAppend = true;
+
+        const QString file = QDir(tmp.path()).filePath(o.flatFileName);
+        {
+            LogStore log;
+            log.open(o);
+            log.appendRecord(rx(1, "ignored"));     // records are not written in plain mode
+            QVERIFY(!QFileInfo::exists(file));      // still nothing before the first byte
+            log.appendRaw("first\r\n");
+            log.startNewRun(QStringLiteral("reconnect"));   // a no-op: one file
+            log.appendRaw("second\r\n");
+            QCOMPARE(log.rawPath(), file);
+            log.close();
+        }
+        QCOMPARE(readAll(file), QByteArray("first\r\nsecond\r\n"));
+        // Nothing else: no session folder, no session.json, no lines.log.
+        QCOMPARE(QDir(tmp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot),
+                 QStringList{ o.flatFileName });
+
+        {   // append keeps what is there
+            LogStore log;
+            log.open(o);
+            log.appendRaw("third\r\n");
+            log.close();
+        }
+        QCOMPARE(readAll(file), QByteArray("first\r\nsecond\r\nthird\r\n"));
+
+        {   // replace starts the file over
+            o.flatAppend = false;
+            LogStore log;
+            log.open(o);
+            log.appendRaw("fresh\r\n");
+            log.close();
+        }
+        QCOMPARE(readAll(file), QByteArray("fresh\r\n"));
+    }
+
     void indexRotationAndRead()
     {
         QTemporaryDir tmp;

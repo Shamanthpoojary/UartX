@@ -429,6 +429,9 @@ void FilterWindow::makeAgentView(const QString &owner, const QString &id, const 
     // so those are hidden rather than left there doing nothing.
     m_ruleBox->hide();
     m_filterBox->hide();
+    // It lives inside the Claude tab, so the AI side of the window stays one
+    // tab; popping it out or docking it as a tab of its own would undo that.
+    m_dockBtn->hide();
     fitControlBar();
 
     const QString who = owner.left(1).toUpper() + owner.mid(1);
@@ -444,7 +447,7 @@ void FilterWindow::makeAgentView(const QString &owner, const QString &id, const 
             .arg(who.toHtmlEscaped(), query.describe().toHtmlEscaped()));
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setToolTip(tr("Opened by %1. It shows only the lines matching %2.\n"
-                                "You can search, save, undock or close it; closing it tells %1.")
+                                "You can search, save or close it; closing it tells %1.")
                                  .arg(who, query.describe()));
 }
 

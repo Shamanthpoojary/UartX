@@ -6,6 +6,39 @@ All notable changes to UartX are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Macros.** Create them with the ribbon's **Macros...** button (or *Settings ›
+  Macros*); each appears as a small button in a thin bar just above the Send
+  box and sends its command with one click. Saved with configurations.
+- **Release Claude.** A button in the Claude tab (and *Tools › Release Claude*)
+  disconnects the AI agent without closing UartX. The agent is told it was
+  released and `uartx-ctl launch` will not take over again unless asked
+  (`--again`).
+- **Claude activity** in the ribbon and the Tools menu brings the Claude tab
+  back after it was closed.
+- Closing UartX after changing color rules, filters or macros asks whether to
+  save them to the loaded configuration or under a new name. Only changing
+  the port or baud rate does not ask.
+
+### Changed
+
+- **Logs are one plain file again**, as in 1.3: exactly the bytes received,
+  named by the file-name template, appended to or replaced as chosen. No
+  session folders, no `lines.log`, and nothing is deleted automatically.
+- **Claude's activity is never saved automatically.** *Save activity...* in
+  the Claude tab writes it to a file you choose.
+- **One tab for everything Claude does**: when it connected, each request with
+  the lines it was sent, its findings and its live views.
+- The ribbon group is now **Tools** (Color rules, Filter window, Macros,
+  Claude activity).
+
+### Fixed
+
+- Split screen: the window can be snapped to half the screen with a filter
+  view open. The ribbon scrolls instead of holding the window wide, and in a
+  narrow window the side panel steps aside so the log keeps the full width.
+
 ## [1.4.0] - 2026-11-17
 
 ### Added — Claude Code integration (Windows only)

@@ -34,6 +34,9 @@ class AgentPanel;
 class QTabWidget;
 class ControlServer;
 class QThread;
+class QScrollArea;
+class QMenu;
+class QResizeEvent;
 
 /// The application window: menu bar, collapsible ribbon, terminal and status
 /// line, plus the serial session, the optional log file, and the live feed
@@ -72,6 +75,8 @@ public:
     /// open Filter window, which offers each of them as a filter source.
     void applyColorRules(const ColorRuleSet &rules);
     void applyTextFilters(const TextFilterSet &filters);
+    /// Replaces the macro list and rebuilds the ribbon's Macros menu.
+    void applyMacros(const QVector<Macro> &macros);
 
     /// Closes the session, if one is open: the reader stops, the open line is
     /// flushed and the log closed before this returns.
@@ -105,6 +110,7 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
@@ -130,7 +136,15 @@ private slots:
     void dlgLogSaving();
     void dlgTerminalOptions();
     void dlgConfigurations();
+    void dlgMacros();
     void dlgAbout();
+
+    /// Brings the Claude tab back (it can be closed), creating it if no
+    /// agent has connected yet.
+    void showAgentPanel();
+    /// Disconnects the AI agent: it can no longer read or change anything.
+    /// The port, the log and the user's own views carry on untouched.
+    void releaseAgent();
 
 private:
     void buildMenuBar();
@@ -164,9 +178,24 @@ private:
     QString sessionLine() const;
     void saveAgentReport();
     bool writeAgentReport(const QString &path, QString *error) const;
+    void ensureAgentPanel();
+    void hideAgentPanel();
+    void updateAgentLabel(const QString &agent, const QString &sentence);
+    /// Refills the macro bar above the Send box: one small button per macro.
+    void rebuildMacroBar();
+    void fitMacroBar();
+    void sendMacro(const Macro &macro);
+    /// Asks, on close, whether to keep changed rules, filters or macros in a
+    /// named configuration. False: the user cancelled, so stay open.
+    bool confirmSaveOnClose();
     void showDockPanel();
     void hideDockPanelIfEmpty();
     void applyDockSize();
+    /// Narrow window (split screen): hide the side panel so the log gets the
+    /// whole width; bring it back when the window is wide again.
+    void applyCompactLayout();
+    /// Keeps the ribbon's scroll area exactly as tall as the ribbon.
+    void fitRibbon();
 
     void updateStatusLine();
     void showTemporaryNotice(const QString &message);
@@ -211,9 +240,19 @@ private:
     AgentPanel *m_agentPanel = nullptr;
     bool        m_dockSizePending = false;
     bool        m_dockUserSized   = false;   ///< the user dragged the divider
+    bool        m_dockAutoHidden  = false;   ///< hidden because the window is narrow
+    bool        m_dockForced      = false;   ///< shown on request while narrow
     QString     m_agentName;            ///< empty until an agent is in control
 
+    /// Color rules, text filters or macros changed since the configuration
+    /// was last loaded or saved by name; closing then offers to save them.
+    bool        m_configDirty = false;
+
     // ---- widgets ----
+    QScrollArea  *m_ribbonScroll   = nullptr;
+    QScrollArea  *m_macroBar       = nullptr;   ///< thin strip of macro buttons
+    QWidget      *m_macroStrip     = nullptr;   ///< holds the buttons inside it
+    QAction      *m_releaseAction  = nullptr;
     RibbonBar    *m_ribbon         = nullptr;
     QAction      *m_ribbonAction   = nullptr;
     QComboBox    *m_portCombo      = nullptr;
