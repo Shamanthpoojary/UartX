@@ -160,7 +160,7 @@ window; drag the divider to resize it, or pop a view out into its own window.
 
 ### Setting it up
 
-1. Install UartX with `UartX-1.4.0-setup.exe` and keep both options under
+1. Install UartX with `UartX-1.5.0-setup.exe` and keep both options under
    *AI agent support* ticked: **Add uartx-ctl to PATH** and **Install the
    UartX skill for Claude Code**.
 2. Connect your board, open Claude Code, and ask in your own words, for
@@ -328,7 +328,7 @@ shasum -a 256 -c SHA256SUMS-macos.txt    # macOS
 ```
 
 ```powershell
-Get-FileHash UartX-1.4.0-setup.exe -Algorithm SHA256    # Windows
+Get-FileHash UartX-1.5.0-setup.exe -Algorithm SHA256    # Windows
 ```
 
 ## Quick start

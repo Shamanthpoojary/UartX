@@ -12,8 +12,8 @@ authors:
     family-names: Poojary
     email: shamanth25402@gmail.com
     website: "https://shamanthpoojary.vercel.app"
-version: 1.4.0
-date-released: "2026-11-17"
+version: 1.5.0
+date-released: "2026-12-16"
 license: MIT
 repository-code: "https://github.com/Shamanthpoojary/UartX"
 url: "https://shamanthpoojary.vercel.app/projects/uartx"

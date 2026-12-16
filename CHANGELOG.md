@@ -6,6 +6,8 @@ All notable changes to UartX are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-16
+
 ### Added
 
 - **Macros.** Create them with the ribbon's **Macros...** button (or *Settings ›
@@ -368,7 +370,8 @@ removing prints from the firmware.
   the target machine needs no Qt installation. The installer runs without
   administrator rights and leaves `config.json` alone on uninstall.
 
-[Unreleased]: https://github.com/Shamanthpoojary/UartX/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Shamanthpoojary/UartX/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Shamanthpoojary/UartX/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Shamanthpoojary/UartX/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Shamanthpoojary/UartX/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Shamanthpoojary/UartX/compare/v1.1.2...v1.2.0
